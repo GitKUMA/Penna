@@ -109,6 +109,8 @@ class _StudioPageState extends State<StudioPage> {
     builder: (context, _) => StudioDock(
       key: _dock,
       touring: widget.touring,
+      changes: _changes,
+      scale: widget.config.config.uiScale,
       directory: widget.config.dir,
       leftWidth: ActivityBar.widthOf(open: false),
       rightWidth: RightBar.closedWidth,

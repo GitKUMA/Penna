@@ -9,12 +9,25 @@ project(runner LANGUAGES CXX)
 add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "main.cpp"
+  "panel_windows.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
   "runner.exe.manifest"
 )
+
+# The extra-view ABI is private. Opt in only for the tested Flutter 3.47.2
+# engine revision, and check both symbols at runtime before opening a view.
+get_directory_property(PENNA_SDK DIRECTORY "${FLUTTER_MANAGED_DIR}" DEFINITION FLUTTER_ROOT)
+set(PENNA_ENGINE_STAMP "${PENNA_SDK}/bin/cache/engine.stamp")
+if(EXISTS "${PENNA_ENGINE_STAMP}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PENNA_ENGINE_STAMP}")
+  file(STRINGS "${PENNA_ENGINE_STAMP}" PENNA_ENGINE_REV LIMIT_COUNT 1)
+  if(PENNA_ENGINE_REV STREQUAL "a804b261645ef8c13eb3d5c44a5c2fb0340c5539")
+    target_compile_definitions(${BINARY_NAME} PRIVATE PENNA_VERIFIED_PANEL_ENGINE)
+  endif()
+endif()
 
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.

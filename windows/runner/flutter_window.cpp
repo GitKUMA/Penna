@@ -44,6 +44,8 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  panels_ = std::make_unique<PanelWindows>(
+      GetHandle(), flutter_controller_->engine()->messenger());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   ::SetWindowSubclass(flutter_controller_->view()->GetNativeWindow(), ViewProc,
                       0, 0);
@@ -61,6 +63,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  panels_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

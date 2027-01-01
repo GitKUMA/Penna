@@ -32,6 +32,7 @@ import 'features/settings/settings_page.dart';
 import 'features/stats/stats_page.dart';
 import 'features/studio/side_chat.dart';
 import 'features/studio/studio_page.dart';
+import 'features/studio/studio_windows.dart';
 import 'features/studio/studio_view_model.dart';
 import 'features/update/update_flow.dart';
 import '../l10n/l10n.dart';
@@ -171,6 +172,7 @@ class _AppShellState extends State<AppShell> {
   int _tourFrom = _studio;
 
   void _startTour() => setState(() {
+    StudioWindows.of(context)?.reset();
     _tourFrom = _page.value;
     _touring = true;
   });

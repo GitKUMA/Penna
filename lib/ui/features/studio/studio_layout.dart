@@ -54,6 +54,36 @@ abstract final class StudioLayout {
       node.minAlong(PanelAxis.horizontal, PaneSplitter.width) <= bounds.width &&
       node.minAlong(PanelAxis.vertical, PaneSplitter.width) <= bounds.height;
 
+  /// 原树保留浮窗的停靠位置，只在求解主窗尺寸时移去已浮出的标签。
+  /// 不跨层合并同向分栏，分隔线的 ID 和每个可见子区才能对应到原树。
+  static LayoutNode docked(LayoutNode root, Set<StudioPanel> floating) {
+    if (floating.isEmpty) return root;
+    LayoutNode? project(LayoutNode node) {
+      if (node is LeafNode) {
+        LayoutNode? leaf = node;
+        for (final tab in node.tabs) {
+          if (floating.contains(StudioPanel.of(tab))) {
+            leaf = LayoutTree.removeTab(leaf, tab.id);
+          }
+        }
+        return leaf;
+      }
+      final split = node as SplitNode;
+      final children = <LayoutNode>[];
+      final sizes = <PanelExtent>[];
+      for (final (i, child) in split.children.indexed) {
+        if (project(child) case final kept?) {
+          children.add(kept);
+          sizes.add(split.sizes[i]);
+        }
+      }
+      if (children.length < 2) return children.firstOrNull;
+      return split.copyWith(children: children, sizes: sizes);
+    }
+
+    return project(root)!;
+  }
+
   /// 从大屏切到小窗时只临时合组，不把压缩后的排布写回偏好。
   /// 优先合并工具，工作区和聊天尽量保持原位。
   static LayoutNode forSpace(
@@ -115,6 +145,8 @@ abstract final class StudioLayout {
     required LayoutResult layout,
     required StudioPanel panel,
     required DockHit hit,
+    LayoutNode? arrangement,
+    Set<StudioPanel> floating = const {},
   }) {
     final source = root.leafOf(panel.name) == null
         ? DockSource.fresh([panel.tab])
@@ -127,12 +159,28 @@ abstract final class StudioLayout {
       preferredForm: SurfaceForm.single,
     );
     if (candidate == null) return null;
-    final target = candidate.target;
-    final next = target is DockRoot && panel.tool
-        ? _edge(root, panel, target.side)
-        : candidate.result;
+    final base = arrangement ?? root;
+    var target = candidate.target;
+    if (base != root && target is DockJoin && target.index != null) {
+      // 面板组里可能还留有浮出标签的原位置，不能直接用屏幕上的序号。
+      final visible = root.find(target.leafId) as LeafNode;
+      final stored = base.find(target.leafId) as LeafNode;
+      final at = target.index!;
+      final before = at < visible.tabs.length ? visible.tabs[at].id : null;
+      final index = stored.tabs.indexWhere((t) => t.id == before);
+      target = DockJoin(
+        target.leafId,
+        index: index < 0 ? stored.tabs.length : index,
+      );
+    }
+    final next = switch (target) {
+      DockRoot(:final side) when panel.tool => _edge(base, panel, side),
+      _ when base == root => candidate.result,
+      _ => LayoutTree.dock(base, source, target),
+    };
+    if (next == null) return null;
     // 缩小窗口后总能把面板合回去；仅拦截放不下的新分栏。
-    if (target is! DockJoin && !fits(next, layout.bounds)) {
+    if (target is! DockJoin && !fits(docked(next, floating), layout.bounds)) {
       return null;
     }
     return next;
@@ -142,8 +190,9 @@ abstract final class StudioLayout {
     LayoutNode root,
     LayoutResult layout,
     DividerGeometry divider,
-    double delta,
-  ) {
+    double delta, {
+    LayoutNode? arrangement,
+  }) {
     final split = root.find(divider.splitId) as SplitNode;
     // 一帧内可能收到多次指针位移，不能反复基于上帧的旧宽度计算。
     final available =
@@ -155,7 +204,25 @@ abstract final class StudioLayout {
       divider.index,
       delta,
     );
-    return LayoutTree.replace(root, split.id, split.copyWith(sizes: sizes))!;
+    if (arrangement == null || identical(root, arrangement)) {
+      return LayoutTree.replace(root, split.id, split.copyWith(sizes: sizes))!;
+    }
+    // 只回写本次可见分区的尺寸；浮出位置的尺寸不参与本次分配。
+    final stored = arrangement.find(split.id) as SplitNode;
+    final visible = split.tabs.map((t) => t.id).toSet();
+    var i = 0;
+    final merged = [
+      for (final (index, child) in stored.children.indexed)
+        if (child.tabs.any((t) => visible.contains(t.id)))
+          sizes[i++]
+        else
+          stored.sizes[index],
+    ];
+    return LayoutTree.replace(
+      arrangement,
+      stored.id,
+      stored.copyWith(sizes: merged),
+    )!;
   }
 }
 
