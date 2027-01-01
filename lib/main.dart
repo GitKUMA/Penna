@@ -43,6 +43,7 @@ import 'ui/features/plugins/plugin_api.dart';
 import 'ui/features/poses/pose_library.dart';
 import 'ui/features/layout/layout_board.dart';
 import 'ui/features/studio/studio_view_model.dart';
+import 'ui/features/studio/studio_windows.dart';
 import 'ui/shell.dart';
 
 Future<void> main() async {
@@ -488,7 +489,7 @@ class _PennaAppState extends State<PennaApp> with WindowListener {
       listenable: widget.config,
       builder: (context, _) {
         final cfg = widget.config.config;
-        return MaterialApp(
+        final main = MaterialApp(
           title: 'Penna 羽毛笔',
           debugShowCheckedModeBanner: false,
           theme: _themeFor(cfg.fontLatin, cfg.fontCjk),
@@ -539,6 +540,19 @@ class _PennaAppState extends State<PennaApp> with WindowListener {
             checkUpdates: kReleaseMode,
             showTutorial: widget.showTutorial,
           ),
+        );
+        if (!Platform.isWindows) return main;
+        return StudioWindows(
+          frame: (home) => MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: main.theme,
+            scrollBehavior: main.scrollBehavior,
+            builder: (_, child) => ExcludeSemantics(
+              child: _Scaled(scale: cfg.uiScale, child: child!),
+            ),
+            home: home,
+          ),
+          child: main,
         );
       },
     );

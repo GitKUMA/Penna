@@ -12,6 +12,7 @@ import '../../core/pane_splitter.dart';
 import '../../core/theme.dart';
 import '../../core/widgets.dart';
 import 'studio_layout.dart';
+import 'studio_windows.dart';
 
 part 'studio_dock_bar.dart';
 
@@ -30,6 +31,8 @@ class StudioDock extends StatefulWidget {
     super.key,
     required this.directory,
     required this.touring,
+    required this.changes,
+    required this.scale,
     required this.panel,
     required this.left,
     required this.right,
@@ -39,6 +42,8 @@ class StudioDock extends StatefulWidget {
 
   final Directory directory;
   final bool touring;
+  final Listenable changes;
+  final double scale;
   final Widget Function(StudioPanel) panel;
   final Widget Function(StudioDockState) left;
   final Widget Function(StudioDockState) right;
@@ -54,7 +59,66 @@ class StudioDockState extends State<StudioDock> {
   late LayoutNode _arrangement = _store.read();
   // 空间不足时仅显示临时合组。分隔线可改这份视图，不能把临时结构写回偏好。
   LayoutNode? _folded;
-  LayoutNode get _root => _folded ?? _arrangement;
+  late LayoutNode _docked = _arrangement;
+  LayoutNode get _root => _folded ?? _docked;
+  StudioWindowsState? _windows;
+  Set<StudioPanel> get _floating => _windows?.panels ?? {};
+  final _keys = {for (final p in StudioPanel.values) p: GlobalKey()};
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _windows = StudioWindows.of(context);
+  }
+
+  void _arrange(LayoutNode root) {
+    _arrangement = root;
+    _docked = StudioLayout.docked(root, _floating);
+  }
+
+  Widget _panel(StudioPanel panel) =>
+      KeyedSubtree(key: _keys[panel], child: widget.panel(panel));
+
+  bool _canFloat(StudioPanel p) =>
+      contains(p) &&
+      !_floating.contains(p) &&
+      !widget.touring &&
+      (p.tool || !_floating.any((other) => !other.tool));
+
+  Future<void> _detach(StudioPanel p) async {
+    final host = _windows;
+    if (host == null || !_canFloat(p)) return;
+    try {
+      final opened = await host.open(
+        p,
+        size: p.tool ? const Size(480, 640) : const Size(760, 780),
+        scale: widget.scale,
+        content: (_) => ListenableBuilder(
+          listenable: widget.changes,
+          builder: (_, _) =>
+              ColoredBox(color: PennaColors.slate50, child: _panel(p)),
+        ),
+        onClose: () => _dock(p),
+        onMenu: (ctx, at) => _showMenu(ctx, p, at),
+      );
+      if (!opened) return;
+      if (!mounted || !contains(p) || widget.touring) {
+        host.remove(p);
+        return;
+      }
+      _apply(_arrangement, solo: _solo == p ? null : _solo);
+    } on Exception {
+      if (mounted) showToast(context, tr('无法打开独立窗口'), warn: true);
+    }
+  }
+
+  void _dock(StudioPanel p) {
+    if (!mounted || !_floating.contains(p)) return;
+    _windows!.remove(p);
+    _apply(LayoutTree.activate(_arrangement, p.name)!, selected: p);
+    _windows!.bringForward(p);
+  }
+
   StudioPanel? _selected;
   final _surface = GlobalKey();
   final _landing = ValueNotifier<_Landing?>(null);
@@ -66,6 +130,7 @@ class StudioDockState extends State<StudioDock> {
   void didUpdateWidget(StudioDock oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.touring != widget.touring) {
+      _arrange(_arrangement);
       _cancelDrag();
       _solo = null;
       _folded = null;
@@ -97,7 +162,7 @@ class StudioDockState extends State<StudioDock> {
     setState(() {
       _solo = solo;
       _selected = selected;
-      _arrangement = root;
+      _arrange(root);
       _folded = folded;
     });
     if (changed) _persist();
@@ -109,6 +174,10 @@ class StudioDockState extends State<StudioDock> {
       _grip(panel, child, rail: true);
 
   void reveal(StudioPanel panel) {
+    if (_floating.contains(panel)) {
+      _windows!.bringForward(panel);
+      return;
+    }
     final active = _root.leafOf(panel.name)?.activeTab?.id == panel.name;
     if (!active) {
       _apply(
@@ -123,6 +192,7 @@ class StudioDockState extends State<StudioDock> {
 
   void _close(StudioPanel panel) {
     if (!panel.tool || !contains(panel)) return;
+    _windows?.remove(panel);
     _apply(LayoutTree.removeTab(_arrangement, panel.name)!);
   }
 
@@ -131,6 +201,9 @@ class StudioDockState extends State<StudioDock> {
     StudioPanel panel,
     Offset point,
   ) async {
+    final available = await _windows?.available() ?? false;
+    if (!mounted || !context.mounted) return;
+    final floating = _floating.contains(panel);
     final overlay =
         Overlay.of(context).context.findRenderObject()! as RenderBox;
     final action = await showMenu<String>(
@@ -140,18 +213,27 @@ class StudioDockState extends State<StudioDock> {
         Offset.zero & overlay.size,
       ),
       items: [
-        if (contains(panel))
+        if (floating)
+          PopupMenuItem(value: 'dock', child: Text(tr('停靠回主窗口')))
+        else if (available && _canFloat(panel))
+          PopupMenuItem(value: 'float', child: Text(tr('浮动窗口'))),
+        if (!floating && contains(panel))
           PopupMenuItem(
             value: 'zoom',
             child: Text(tr(_solo == panel ? '还原面板' : '放大面板')),
           ),
-        if (panel.tool && contains(panel))
+        if (!floating && panel.tool && contains(panel))
           PopupMenuItem(value: 'close', child: Text(tr('收回侧栏'))),
         PopupMenuItem(value: 'reset', child: Text(tr('恢复默认布局'))),
       ],
     );
     if (!mounted) return;
-    if (action == 'reset') _apply(StudioLayout.initial());
+    if (action == 'float') await _detach(panel);
+    if (action == 'dock') _dock(panel);
+    if (action == 'reset') {
+      _windows?.reset();
+      _apply(StudioLayout.initial());
+    }
     if (action == 'zoom' && contains(panel)) _maximize(panel);
     if (action == 'close') _close(panel);
   }
@@ -171,7 +253,7 @@ class StudioDockState extends State<StudioDock> {
   }
 
   void _startDrag(StudioPanel panel, DragStartDetails details) {
-    if (_solo != null || _moving != null) return;
+    if (_solo != null || _moving != null || _floating.contains(panel)) return;
     _moving = panel;
     HardwareKeyboard.instance.addHandler(_escapeDrag);
     _preview(details.globalPosition);
@@ -249,13 +331,19 @@ class StudioDockState extends State<StudioDock> {
     if (_folded != null) return null;
     final next = StudioLayout.drop(
       root: _root,
+      arrangement: _arrangement,
+      floating: _floating,
       layout: _layout,
       panel: panel,
       hit: hit,
     );
     if (next == null) return null;
     // 画求解后的真实矩形，而不是先画一半再让最小宽高挤走它。
-    final projected = StudioLayout.forSpace(next, _layout.bounds, panel);
+    final projected = StudioLayout.forSpace(
+      StudioLayout.docked(next, _floating),
+      _layout.bounds,
+      panel,
+    );
     final solved = StudioLayout.solver.layout(projected, _layout.bounds);
     final group = projected.leafOf(panel.name)!;
     var region = solved.rectOf(group.id)!.rect;
@@ -338,7 +426,7 @@ class StudioDockState extends State<StudioDock> {
             child: ClipRect(
               child: ColoredBox(
                 color: PennaColors.slate50,
-                child: widget.panel(panel),
+                child: _panel(panel),
               ),
             ),
           ),
@@ -368,7 +456,15 @@ class StudioDockState extends State<StudioDock> {
       axis: d.axis == PanelAxis.horizontal ? Axis.horizontal : Axis.vertical,
       onDrag: (delta) => resize(() {
         if (_folded == null) {
-          _arrangement = StudioLayout.resize(_root, _layout, d, delta);
+          _arrange(
+            StudioLayout.resize(
+              _root,
+              _layout,
+              d,
+              delta,
+              arrangement: _arrangement,
+            ),
+          );
         } else {
           _folded = StudioLayout.resize(_root, _layout, d, delta);
         }
@@ -390,9 +486,9 @@ class StudioDockState extends State<StudioDock> {
       if (widget.touring) {
         _folded = StudioLayout.initial();
       } else if (_folded == null || _layout.bounds != bounds) {
-        _folded = StudioLayout.fits(_arrangement, bounds)
+        _folded = StudioLayout.fits(_docked, bounds)
             ? null
-            : StudioLayout.forSpace(_arrangement, bounds, _solo ?? _selected);
+            : StudioLayout.forSpace(_docked, bounds, _solo ?? _selected);
       }
       // 拖分割线只重算矩形。只在面板组合、窗口或上层数据改变时重建子组件。
       final contents = {
